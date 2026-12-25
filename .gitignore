@@ -1,0 +1,8 @@
+# 工作目录（补丁检查工具使用）
+.workdir/
+.patch_workdir/
+
+# 临时文件
+*.tmp
+*.swp
+*~
