@@ -8,7 +8,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-    - name: 检查磁盘布局（合并前）
+    - name: 检查磁盘布局（清理前）
       run: |
         echo "========== df -h =========="
         df -h
@@ -22,14 +22,18 @@ jobs:
         echo "========== mount =========="
         mount | grep -E "^/dev"
 
-    - name: 合并磁盘
-      uses: easimon/maximize-build-space@master
+    - name: 清理磁盘空间
+      uses: jlumbroso/free-disk-space@v2.0.0
       with:
-        swap-size-mb: 1024
-        temp-reserve-mb: 100
-        root-reserve-mb: 1024
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        preinstalled-runtimes: false
+        swap-storage: false
 
-    - name: 检查磁盘布局（合并后）
+    - name: 检查磁盘布局（清理后）
       run: |
         echo "========== df -h =========="
         df -h

@@ -39,12 +39,16 @@ jobs:
       DEVICE_SUBTARGET: ${{ steps.variable.outputs.DEVICE_SUBTARGET }}
 
     steps:
-    - name: 合并磁盘
-      uses: easimon/maximize-build-space@master
+    - name: 清理磁盘空间
+      uses: jlumbroso/free-disk-space@v2.0.0
       with:
-        swap-size-mb: 1024
-        temp-reserve-mb: 100
-        root-reserve-mb: 1024
+        android: true
+        dotnet: true
+        haskell: true
+        large-packages: true
+        docker-images: true
+        preinstalled-runtimes: false
+        swap-storage: false
 
     - name: 准备完成
       uses: actions/checkout@main
