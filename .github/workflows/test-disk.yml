@@ -1,0 +1,44 @@
+name: Test Disk Layout
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: 检查磁盘布局（合并前）
+      run: |
+        echo "========== df -h =========="
+        df -h
+        echo ""
+        echo "========== fdisk -l =========="
+        sudo fdisk -l
+        echo ""
+        echo "========== lsblk =========="
+        lsblk
+        echo ""
+        echo "========== mount =========="
+        mount | grep -E "^/dev"
+
+    - name: 合并磁盘
+      uses: easimon/maximize-build-space@master
+      with:
+        swap-size-mb: 1024
+        temp-reserve-mb: 100
+        root-reserve-mb: 1024
+
+    - name: 检查磁盘布局（合并后）
+      run: |
+        echo "========== df -h =========="
+        df -h
+        echo ""
+        echo "========== fdisk -l =========="
+        sudo fdisk -l
+        echo ""
+        echo "========== lsblk =========="
+        lsblk
+        echo ""
+        echo "========== mount =========="
+        mount | grep -E "^/dev"
