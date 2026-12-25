@@ -245,14 +245,14 @@ jobs:
     - name: 显示变量
       run: env
 
-    - name: 缓存工具链
-      if: env.CACHE_TOOLCHAIN == 'true'
-      uses: HiGarfield/cachewrtbuild@main
-      with:
-        # 检查是否缓存 ccache
-        ccache: false
-        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
-        prefix: ${{ env.OPENWRT_PATH }}
+    # 已改用 actions/cache 单独缓存 tools/toolchain，支持失败时也保存
+    # - name: 缓存工具链
+    #   if: env.CACHE_TOOLCHAIN == 'true'
+    #   uses: HiGarfield/cachewrtbuild@main
+    #   with:
+    #     ccache: false
+    #     mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+    #     prefix: ${{ env.OPENWRT_PATH }}
 
     - name: 应用dsa
       if: ${{ inputs.CONFIG != '_all_in' && inputs.DSA }}
@@ -330,6 +330,52 @@ jobs:
         make download -j8
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
+
+    - name: 提取 OpenWrt 小版本号
+      id: openwrt-version
+      run: |
+        # 从 REPO_BRANCH 提取小版本号，如 v25.12.0 -> v25.12
+        OPENWRT_MINOR_VERSION=$(echo "${{ env.REPO_BRANCH }}" | sed -E 's/^([v]?[0-9]+\.[0-9]+).*/\1/')
+        # 如果没有前导 v，加上 v
+        [[ "$OPENWRT_MINOR_VERSION" != v* ]] && OPENWRT_MINOR_VERSION="v$OPENWRT_MINOR_VERSION"
+        echo "OPENWRT_MINOR_VERSION=$OPENWRT_MINOR_VERSION" >> $GITHUB_ENV
+        echo "OpenWrt 小版本: $OPENWRT_MINOR_VERSION"
+
+    - name: 恢复 tools/toolchain 缓存
+      id: cache-tools-restore
+      if: env.CACHE_TOOLCHAIN == 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ env.OPENWRT_PATH }}/staging_dir
+          ${{ env.OPENWRT_PATH }}/build_dir/host
+          ${{ env.OPENWRT_PATH }}/build_dir/toolchain-*
+        key: tools-${{ env.OPENWRT_MINOR_VERSION }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+        restore-keys: |
+          tools-${{ env.OPENWRT_MINOR_VERSION }}-${{ env.DEVICE_TARGET }}-
+          tools-${{ env.OPENWRT_MINOR_VERSION }}-
+
+    - name: 编译 tools 和 toolchain
+      if: steps.cache-tools-restore.outputs.cache-hit != 'true'
+      id: compile-tools
+      run: |
+        cd $OPENWRT_PATH
+        echo "编译 tools..."
+        make tools/install -j$(nproc) || make tools/install -j1 V=sc
+        echo "编译 toolchain..."
+        make toolchain/install -j$(nproc) || make toolchain/install -j1 V=sc
+        echo "tools-toolchain 编译完成"
+        echo "status=success" >> $GITHUB_OUTPUT
+
+    - name: 缓存 tools/toolchain（即使后续失败也保存）
+      if: steps.compile-tools.outputs.status == 'success' && env.CACHE_TOOLCHAIN == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ${{ env.OPENWRT_PATH }}/staging_dir
+          ${{ env.OPENWRT_PATH }}/build_dir/host
+          ${{ env.OPENWRT_PATH }}/build_dir/toolchain-*
+        key: tools-${{ env.OPENWRT_MINOR_VERSION }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
 
     - name: 编译固件
       id: compile

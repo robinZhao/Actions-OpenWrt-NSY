@@ -108,12 +108,12 @@ Signed-off-by: Corentin Labbe <clabbe@baylibre.com>
  	i2s0_8ch: i2s@fe470000 {
  		compatible = "rockchip,rk3588-i2s-tdm";
  		reg = <0x0 0xfe470000 0x0 0x1000>;
---- a/arch/arm64/boot/dts/rockchip/rk356x.dtsi
-+++ b/arch/arm64/boot/dts/rockchip/rk356x.dtsi
-@@ -1149,6 +1149,18 @@
+--- a/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
++++ b/arch/arm64/boot/dts/rockchip/rk356x-base.dtsi
+@@ -1050,6 +1050,18 @@
  		status = "disabled";
  	};
- 
+
 +	crypto: crypto@fe380000 {
 +		compatible = "rockchip,rk3568-crypto";
 +		reg = <0x0 0xfe380000 0x0 0x2000>;
