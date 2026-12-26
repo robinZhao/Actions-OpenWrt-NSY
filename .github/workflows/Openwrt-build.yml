@@ -86,8 +86,8 @@ jobs:
       COMMIT_DATE: ${{ steps.clone.outputs.COMMIT_DATE }}
       COMMIT_MESSAGE: ${{ steps.clone.outputs.COMMIT_MESSAGE }}
       COMMIT_HASH: ${{ steps.clone.outputs.COMMIT_HASH }}
-      DEVICE_TARGET: ${{ steps.openwrt-version.outputs.DEVICE_TARGET }}
-      DEVICE_SUBTARGET: ${{ steps.openwrt-version.outputs.DEVICE_SUBTARGET }}
+      DEVICE_TARGET: ${{ steps.variable.outputs.DEVICE_TARGET }}
+      DEVICE_SUBTARGET: ${{ steps.variable.outputs.DEVICE_SUBTARGET }}
 
     steps:
     - name: 清理磁盘空间
@@ -236,21 +236,41 @@ jobs:
         SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
         echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
         
-        # DEVICE_TARGET/DEVICE_SUBTARGET 移到 "提取 OpenWrt 小版本号" 步骤(make defconfig 之后)提取:
-        # 种子 config 只有 CONFIG_TARGET_rockchip=y 这类行, 没有 CONFIG_TARGET_BOARD="...",
-        # 原来 grep 种子文件永远得到空值, 导致缓存 key 退化成 tools-v25.12--
+        # 读取 CPU 信息(种子 config 是 CONFIG_TARGET_rockchip=y 这种小写形式,
+        # 原来 grep CONFIG_TARGET_BOARD 永远得到空值, 导致缓存 key 退化成 tools-v25.12--)
+        DEVICE_TARGET=$(sed -n 's/^CONFIG_TARGET_\([a-z0-9_]*\)=y$/\1/p' "$GITHUB_WORKSPACE/$CONFIG_FILE" | head -1)
+        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
+        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_OUTPUT
+
+        # 读取 CPU 架构
+        DEVICE_SUBTARGET=$(sed -n "s/^CONFIG_TARGET_${DEVICE_TARGET}_\([a-z0-9_]*\)=y$/\1/p" "$GITHUB_WORKSPACE/$CONFIG_FILE" | head -1)
+        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
+        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_OUTPUT
+
+        # 按 cachewrtbuild(utils.js) 完全相同的算法预计算缓存 key: <mixkey>-cache-openwrt[-<git hash>]
+        # cachewrtbuild 只在 job 成功时才保存缓存(post-if: success()), 所以我们用 skip_saving 关掉它的保存,
+        # 由固件编译之后的 actions/cache/save 用这个相同 key 保存(先验证完整性) —— 失败/取消也不丢
+        TC_HASH=$(git log --pretty=tformat:'%h' -n1 tools toolchain 2>/dev/null | head -1)
+        MIXKEY="${SOURCE_REPO}-${REPO_BRANCH}-${DEVICE_TARGET}-${DEVICE_SUBTARGET}${CONFIG_SUFFIX}"
+        echo "TOOLS_CACHE_KEY=${MIXKEY}-cache-openwrt${TC_HASH:+-$TC_HASH}" >> "$GITHUB_ENV"
+        echo "target: $DEVICE_TARGET-$DEVICE_SUBTARGET, tools cache key: ${MIXKEY}-cache-openwrt${TC_HASH:+-$TC_HASH}"
 
     - name: 显示变量
       run: env
 
-    # 已改用 actions/cache 单独缓存 tools/toolchain，支持失败时也保存
-    # - name: 缓存工具链
-    #   if: env.CACHE_TOOLCHAIN == 'true'
-    #   uses: HiGarfield/cachewrtbuild@main
-    #   with:
-    #     ccache: false
-    #     mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}-_all_in
-    #     prefix: ${{ env.OPENWRT_PATH }}
+    - name: 缓存工具链（恢复）
+      id: cachewrtbuild
+      if: env.CACHE_TOOLCHAIN == 'true'
+      uses: HiGarfield/cachewrtbuild@main
+      with:
+        ccache: false
+        # 保存交给固件编译后的显式 save 步骤(失败/取消也能保住缓存)
+        skip_saving: true
+        # key = <mixkey>-cache-openwrt-<tools/toolchain 目录的 git hash>:
+        # 源码没变 → 精确命中, 它会 sed 掉顶层 Makefile 里 tools/toolchain 的依赖,
+        # 固件 make 完全不会进入 tools/toolchain; 源码变了 → 自动换新 key 重编
+        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+        prefix: ${{ env.OPENWRT_PATH }}
 
     - name: 应用dsa
       if: ${{ inputs.CONFIG != '_all_in' && inputs.DSA }}
@@ -329,69 +349,6 @@ jobs:
         find dl -size -1024c -exec ls -l {} \;
         find dl -size -1024c -exec rm -f {} \;
 
-    - name: 提取 OpenWrt 小版本号
-      id: openwrt-version
-      run: |
-        # 从 REPO_BRANCH 提取小版本号，如 v25.12.0 -> v25.12
-        OPENWRT_MINOR_VERSION=$(echo "${{ env.REPO_BRANCH }}" | sed -E 's/^([v]?[0-9]+\.[0-9]+).*/\1/')
-        # 如果没有前导 v，加上 v
-        [[ "$OPENWRT_MINOR_VERSION" != v* ]] && OPENWRT_MINOR_VERSION="v$OPENWRT_MINOR_VERSION"
-        echo "OPENWRT_MINOR_VERSION=$OPENWRT_MINOR_VERSION" >> $GITHUB_ENV
-        echo "OpenWrt 小版本: $OPENWRT_MINOR_VERSION"
-
-        # 此时 .config 已经过 make defconfig, 从中提取 target/subtarget (兼容两种写法)
-        DEVICE_TARGET=$(sed -n 's/^CONFIG_TARGET_BOARD="\(.*\)"$/\1/p' "$OPENWRT_PATH/.config" | head -1)
-        [ -n "$DEVICE_TARGET" ] || DEVICE_TARGET=$(sed -n 's/^CONFIG_TARGET_\([a-z0-9_]*\)=y$/\1/p' "$OPENWRT_PATH/.config" | head -1)
-        DEVICE_SUBTARGET=$(sed -n 's/^CONFIG_TARGET_SUBTARGET="\(.*\)"$/\1/p' "$OPENWRT_PATH/.config" | head -1)
-        [ -n "$DEVICE_SUBTARGET" ] || DEVICE_SUBTARGET=$(sed -n "s/^CONFIG_TARGET_${DEVICE_TARGET}_\([a-z0-9_]*\)=y$/\1/p" "$OPENWRT_PATH/.config" | head -1)
-        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
-        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_OUTPUT
-        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
-        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_OUTPUT
-        echo "target: $DEVICE_TARGET-$DEVICE_SUBTARGET"
-
-    - name: 恢复 tools/toolchain 缓存
-      id: cache-tools-restore
-      if: env.CACHE_TOOLCHAIN == 'true'
-      uses: actions/cache/restore@v4
-      with:
-        path: |
-          ${{ env.OPENWRT_PATH }}/staging_dir
-          ${{ env.OPENWRT_PATH }}/build_dir/host
-          ${{ env.OPENWRT_PATH }}/build_dir/toolchain-*
-        # 精确 key = 源码版本(REPO_BRANCH 已解析为具体 tag) + 架构:
-        # 同 tag 同架构 → cache-hit=true → 完全跳过 tools/toolchain 编译
-        key: tools-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
-        # 精确未命中时, 回退加载"最近一次"的任意 tools 缓存(含旧格式 key 如 tools-v25.12--):
-        # 此时 cache-hit=false, compile-tools 步骤会执行, 但磁盘上已有昨天编好的产物,
-        # 源码没变的部分凭印章只是快速检查跳过(几分钟), 编完立即以新 key 保存,
-        # 之后运行就是精确命中直接跳过; tag 升级时旧缓存同样充当增量编译的基座
-        restore-keys: |
-          tools-
-
-    - name: 编译 tools 和 toolchain
-      if: steps.cache-tools-restore.outputs.cache-hit != 'true'
-      id: compile-tools
-      run: |
-        cd $OPENWRT_PATH
-        echo "编译 tools..."
-        make tools/install -j$(nproc) || make tools/install -j1 V=sc
-        echo "编译 toolchain..."
-        make toolchain/install -j$(nproc) || make toolchain/install -j1 V=sc
-        echo "tools-toolchain 编译完成"
-        echo "status=success" >> $GITHUB_OUTPUT
-
-    - name: 缓存 tools/toolchain（即使后续失败也保存）
-      if: steps.compile-tools.outputs.status == 'success' && env.CACHE_TOOLCHAIN == 'true'
-      continue-on-error: true
-      uses: actions/cache/save@v4
-      with:
-        path: |
-          ${{ env.OPENWRT_PATH }}/staging_dir
-          ${{ env.OPENWRT_PATH }}/build_dir/host
-          ${{ env.OPENWRT_PATH }}/build_dir/toolchain-*
-        key: tools-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
-
     - name: 编译固件
       id: compile
       run: |
@@ -406,6 +363,37 @@ jobs:
         echo "TAG_DATE=$(date +"%Y.%m.%d-%H.%M")" >> $GITHUB_ENV
         echo "FILE_DATE=$(date +"%Y.%m.%d")" >> $GITHUB_ENV
     
+    - name: 检查 toolchain 是否编译完成
+      id: toolchain-complete
+      # 只在缓存未命中时需要检查(命中时已跳过编译且缓存已存在, 无需再存);
+      # always(): 固件编译失败/被取消时, 已编好的 tools/toolchain 也能保存下来
+      if: always() && env.CACHE_TOOLCHAIN == 'true' && steps.cachewrtbuild.outputs.hit != '1'
+      run: |
+        # 只查 toolchain 的完工印章(staging_dir/toolchain-*/stamp/.toolchain_compile):
+        # 它依赖 tools 的印章(顶层 Makefile: $(toolchain/stamp-compile): $(tools/stamp-compile)),
+        # make 必先编完 tools 才会编 toolchain, 所以此印章存在 = tools 和 toolchain 都完整。
+        # 印章只有整个阶段编译成功才会 touch(include/subdir.mk), 中途失败绝不保存,
+        # 避免半成品进缓存: 下次命中会跳过编译, 坏的工具链将导致莫名其妙的编译错误
+        if ls "${OPENWRT_PATH}"/staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
+          echo "complete=true" >> "$GITHUB_OUTPUT"
+          echo "toolchain 编译完成, 保存缓存"
+        else
+          echo "complete=false" >> "$GITHUB_OUTPUT"
+          echo "toolchain 未完成(失败发生在其编译期间), 跳过缓存保存"
+        fi
+
+    - name: 缓存 tools/toolchain（固件编译失败/取消也保存）
+      if: always() && env.CACHE_TOOLCHAIN == 'true' && steps.toolchain-complete.outputs.complete == 'true'
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        # 与 cachewrtbuild 的缓存内容完全一致(只存 staging 树, 不含 build_dir, 体积减半),
+        # key 用上面按它同款算法算出的 TOOLS_CACHE_KEY, 保证下次运行它能精确命中
+        path: |
+          ${{ env.OPENWRT_PATH }}/staging_dir/host*
+          ${{ env.OPENWRT_PATH }}/staging_dir/tool*
+        key: ${{ env.TOOLS_CACHE_KEY }}
+
     - name: make-image
       if: ${{ inputs.CONFIG == '_all_in' }}
       id: mkimage
