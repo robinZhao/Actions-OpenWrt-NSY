@@ -1,0 +1,46 @@
+#!/bin/sh
+# 将本地编译的 fullcone 补丁包版本固定(pin)到 /etc/apk/world,
+# 防止系统启动后安装其它应用时, apk 从线上源(清华镜像等)把这些包
+# 替换成未打补丁的 stock 版本。
+#
+# 原理: fullcone 补丁没有改包版本号, 本地包与线上 stock 包版本号完全相同,
+# 无法靠版本比较区分; world 里的 "包名=版本" 是硬约束(见 apk-world(5)),
+# 之后任何试图改动这几个包的操作都会报冲突错误, 而不是悄悄替换。
+#
+# 版本号在首次启动时从实际已安装的包读取, 编译期无需写死;
+# sysupgrade 不保留 /etc/apk/world, 且本脚本随新镜像重新执行,
+# pin 会自动更新为新固件里的版本。
+# 仅对 apk 系统(OpenWrt 25.12+)生效; opkg 系统无 /etc/apk/world, 自动跳过。
+
+WORLD=/etc/apk/world
+PKGS="firewall4 luci-base luci-app-firewall luci-i18n-firewall-zh-cn"
+
+[ -f "$WORLD" ] || exit 0
+
+# apk v3 标准查询, 每行输出 "<名称> <版本>" (apk-list(8) 的 --manifest)
+INSTALLED=$(apk list --installed --manifest '*' 2>/dev/null)
+
+pkg_version() {
+	v=$(echo "$INSTALLED" | awk -v pkg="$1" '$1==pkg{print $2; exit}')
+	if [ -n "$v" ]; then
+		echo "$v"
+		return
+	fi
+	# 兜底: 直接解析已安装数据库 (apk v3 的 /lib/apk/db/installed, 格式 P:名称 / V:版本)
+	[ -r /lib/apk/db/installed ] && \
+		awk -v pkg="$1" '/^P:/{n=substr($0,3)} /^V:/ && n==pkg{print substr($0,3); exit}' /lib/apk/db/installed
+}
+
+for p in $PKGS; do
+	v=$(pkg_version "$p")
+	[ -n "$v" ] || continue
+	if grep -qxF "$p" "$WORLD"; then
+		sed -i "s|^$p\$|$p=$v|" "$WORLD"
+	elif grep -q "^$p=" "$WORLD"; then
+		sed -i "s|^$p=.*$|$p=$v|" "$WORLD"
+	else
+		echo "$p=$v" >> "$WORLD"
+	fi
+done
+
+exit 0
