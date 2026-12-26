@@ -86,8 +86,8 @@ jobs:
       COMMIT_DATE: ${{ steps.clone.outputs.COMMIT_DATE }}
       COMMIT_MESSAGE: ${{ steps.clone.outputs.COMMIT_MESSAGE }}
       COMMIT_HASH: ${{ steps.clone.outputs.COMMIT_HASH }}
-      DEVICE_TARGET: ${{ steps.variable.outputs.DEVICE_TARGET }}
-      DEVICE_SUBTARGET: ${{ steps.variable.outputs.DEVICE_SUBTARGET }}
+      DEVICE_TARGET: ${{ steps.openwrt-version.outputs.DEVICE_TARGET }}
+      DEVICE_SUBTARGET: ${{ steps.openwrt-version.outputs.DEVICE_SUBTARGET }}
 
     steps:
     - name: 清理磁盘空间
@@ -236,15 +236,9 @@ jobs:
         SOURCE_REPO="$(echo $REPO_URL | awk -F '/' '{print $(NF)}')"
         echo "SOURCE_REPO=$SOURCE_REPO" >> $GITHUB_ENV
         
-        # 读取 CPU 信息
-        DEVICE_TARGET=$(cat $GITHUB_WORKSPACE/$CONFIG_FILE | grep CONFIG_TARGET_BOARD | awk -F '"' '{print $2}')
-        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
-        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_OUTPUT
-        
-        # 读取 CPU 架构
-        DEVICE_SUBTARGET=$(cat $GITHUB_WORKSPACE/$CONFIG_FILE | grep CONFIG_TARGET_SUBTARGET | awk -F '"' '{print $2}')
-        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
-        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_OUTPUT
+        # DEVICE_TARGET/DEVICE_SUBTARGET 移到 "提取 OpenWrt 小版本号" 步骤(make defconfig 之后)提取:
+        # 种子 config 只有 CONFIG_TARGET_rockchip=y 这类行, 没有 CONFIG_TARGET_BOARD="...",
+        # 原来 grep 种子文件永远得到空值, 导致缓存 key 退化成 tools-v25.12--
 
     - name: 显示变量
       run: env
@@ -345,6 +339,17 @@ jobs:
         echo "OPENWRT_MINOR_VERSION=$OPENWRT_MINOR_VERSION" >> $GITHUB_ENV
         echo "OpenWrt 小版本: $OPENWRT_MINOR_VERSION"
 
+        # 此时 .config 已经过 make defconfig, 从中提取 target/subtarget (兼容两种写法)
+        DEVICE_TARGET=$(sed -n 's/^CONFIG_TARGET_BOARD="\(.*\)"$/\1/p' "$OPENWRT_PATH/.config" | head -1)
+        [ -n "$DEVICE_TARGET" ] || DEVICE_TARGET=$(sed -n 's/^CONFIG_TARGET_\([a-z0-9_]*\)=y$/\1/p' "$OPENWRT_PATH/.config" | head -1)
+        DEVICE_SUBTARGET=$(sed -n 's/^CONFIG_TARGET_SUBTARGET="\(.*\)"$/\1/p' "$OPENWRT_PATH/.config" | head -1)
+        [ -n "$DEVICE_SUBTARGET" ] || DEVICE_SUBTARGET=$(sed -n "s/^CONFIG_TARGET_${DEVICE_TARGET}_\([a-z0-9_]*\)=y$/\1/p" "$OPENWRT_PATH/.config" | head -1)
+        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_ENV
+        echo "DEVICE_TARGET=$DEVICE_TARGET" >> $GITHUB_OUTPUT
+        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
+        echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_OUTPUT
+        echo "target: $DEVICE_TARGET-$DEVICE_SUBTARGET"
+
     - name: 恢复 tools/toolchain 缓存
       id: cache-tools-restore
       if: env.CACHE_TOOLCHAIN == 'true'
@@ -354,10 +359,15 @@ jobs:
           ${{ env.OPENWRT_PATH }}/staging_dir
           ${{ env.OPENWRT_PATH }}/build_dir/host
           ${{ env.OPENWRT_PATH }}/build_dir/toolchain-*
-        key: tools-${{ env.OPENWRT_MINOR_VERSION }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+        # 精确 key = 源码版本(REPO_BRANCH 已解析为具体 tag) + 架构:
+        # 同 tag 同架构 → cache-hit=true → 完全跳过 tools/toolchain 编译
+        key: tools-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+        # 精确未命中时, 回退加载"最近一次"的任意 tools 缓存(含旧格式 key 如 tools-v25.12--):
+        # 此时 cache-hit=false, compile-tools 步骤会执行, 但磁盘上已有昨天编好的产物,
+        # 源码没变的部分凭印章只是快速检查跳过(几分钟), 编完立即以新 key 保存,
+        # 之后运行就是精确命中直接跳过; tag 升级时旧缓存同样充当增量编译的基座
         restore-keys: |
-          tools-${{ env.OPENWRT_MINOR_VERSION }}-${{ env.DEVICE_TARGET }}-
-          tools-${{ env.OPENWRT_MINOR_VERSION }}-
+          tools-
 
     - name: 编译 tools 和 toolchain
       if: steps.cache-tools-restore.outputs.cache-hit != 'true'
@@ -373,13 +383,14 @@ jobs:
 
     - name: 缓存 tools/toolchain（即使后续失败也保存）
       if: steps.compile-tools.outputs.status == 'success' && env.CACHE_TOOLCHAIN == 'true'
+      continue-on-error: true
       uses: actions/cache/save@v4
       with:
         path: |
           ${{ env.OPENWRT_PATH }}/staging_dir
           ${{ env.OPENWRT_PATH }}/build_dir/host
           ${{ env.OPENWRT_PATH }}/build_dir/toolchain-*
-        key: tools-${{ env.OPENWRT_MINOR_VERSION }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
+        key: tools-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
 
     - name: 编译固件
       id: compile
@@ -401,16 +412,21 @@ jobs:
       continue-on-error: true
       run: |
         cd $OPENWRT_PATH/build_dir/target-aarch64_generic_musl/openwrt-imagebuilder*
-        touch ./repositories
+        # 清空线上软件源, 让 make image 只使用本地编译的 packages/ (touch 不会清空已存在的文件!)
+        # _all_in 配置未开 CONFIG_IB_STANDALONE, repositories 里默认写入了线上源地址;
+        # 本地 fullcone 补丁包与线上 stock 包版本号相同, 不清空的话 apk 可能把线上未打补丁的包装进镜像
+        > ./repositories
         # cp -rp $OPENWRT_PATH/build_dir/target-aarch64_generic_musl/root-rockchip/etc/apk/repositories.d/distfeeds.list ./repositories
         # standalone not read repositories
         # sed -i -e 's/^CONFIG_IB_STANDALONE=y$/# CONFIG_IB_STANDALONE is not set/' .config
         cp -rp $GITHUB_WORKSPACE/image-builder/* ./
         chmod +x *.sh
-        ./make_no_wifi_dsa.sh
-        ./make_no_wifi_sw.sh
+        #./make_no_wifi_dsa.sh
+        #./make_no_wifi_sw.sh
         ./make_wifi_op_sw.sh
+        ./make_wifi_op_sw_mbedtls.sh
         ./make_wifi_op_dsa.sh
+        ./make_wifi_op_dsa_mbedtls.sh
         ./make_wifi_mt_sw.sh
         ./make_wifi_mt_dsa.sh
         cd bin/targets/rockchip/armv8/
