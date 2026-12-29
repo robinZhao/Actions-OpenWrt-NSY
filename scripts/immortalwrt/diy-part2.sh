@@ -191,14 +191,6 @@ TARGET_DEVICES += bdy_g18-pro" >> target/linux/rockchip/image/armv8.mk
 # 添加 gen_image_generic.sh 运行权限
 # chmod +x scripts/gen_image_generic.sh
 
-# 将 rtl8365mb 从 boot 级模块降级为普通模块：
-# 默认 AutoLoad(...,1) 会把它放进 /etc/modules-boot.d，preinit 在 overlay 挂载前
-# 就从只读 squashfs 加载原装模块，导致热替换 /lib/modules 下的 .ko 重启后不生效。
-# 改为 AutoProbe 后由 procd 在 switch-root 之后加载（仍早于 netifd 起网络）。
-# rootfs 在 eMMC 上、不依赖网络引导，降级无副作用。
-sed -i 's/AUTOLOAD:=$(call AutoLoad,42,rtl8365mb,1)/AUTOLOAD:=$(call AutoProbe,42,rtl8365mb)/' package/kernel/linux/modules/netdevices.mk
-grep -n "AutoProbe,42,rtl8365mb" package/kernel/linux/modules/netdevices.mk || echo "WARN: rtl8365mb AUTOLOAD 降级失败"
-
 # 打上 patch 目录下的补丁
 # 使用git apply 循环处理
 echo :打 patch 目录下的补丁
