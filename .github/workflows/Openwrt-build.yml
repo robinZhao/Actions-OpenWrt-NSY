@@ -250,8 +250,11 @@ jobs:
         # 按 cachewrtbuild(utils.js) 完全相同的算法预计算缓存 key: <mixkey>-cache-openwrt[-<git hash>]
         # cachewrtbuild 只在 job 成功时才保存缓存(post-if: success()), 所以我们用 skip_saving 关掉它的保存,
         # 由固件编译之后的 actions/cache/save 用这个相同 key 保存(先验证完整性) —— 失败/取消也不丢
+        # 注意: MIXKEY 必须和下面 cachewrtbuild 步骤的 mixkey 输入逐字相同(不带 CONFIG_SUFFIX),
+        # 否则保存/恢复 key 对不上, 缓存永远命中不了; 工具链只取决于源码版本+target, 与软件包选择无关,
+        # 不同 CONFIG(_all_in/_mini_*)可共用同一份工具链缓存
         TC_HASH=$(git log --pretty=tformat:'%h' -n1 tools toolchain 2>/dev/null | head -1)
-        MIXKEY="${SOURCE_REPO}-${REPO_BRANCH}-${DEVICE_TARGET}-${DEVICE_SUBTARGET}${CONFIG_SUFFIX}"
+        MIXKEY="${SOURCE_REPO}-${REPO_BRANCH}-${DEVICE_TARGET}-${DEVICE_SUBTARGET}"
         echo "TOOLS_CACHE_KEY=${MIXKEY}-cache-openwrt${TC_HASH:+-$TC_HASH}" >> "$GITHUB_ENV"
         echo "target: $DEVICE_TARGET-$DEVICE_SUBTARGET, tools cache key: ${MIXKEY}-cache-openwrt${TC_HASH:+-$TC_HASH}"
 
