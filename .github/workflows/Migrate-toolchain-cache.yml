@@ -1,0 +1,75 @@
+name: Migrate-toolchain-cache
+
+# 一次性工具: 把一份已存在的工具链缓存换个 key 重新保存。
+#
+# 典型用途: 12-26 那次运行把工具链缓存存在了带 _all_in 后缀的旧 key 下
+# (openwrt-v25.12.7-rockchip-armv8_all_in-cache-openwrt-<hash>), 而修好后的
+# Openwrt-build.yml 恢复时用的是不带后缀的 key, 两者对不上, 旧缓存永远读不到。
+# 本工作流把旧缓存读出来, 用新 key 原样重存一份, 让下次构建直接命中、不必重编工具链。
+#
+# 只做 "恢复 + 重新保存", 不检出源码、不编译, 免费 runner 上约 1-2 分钟。
+# 新旧 key 与缓存路径都可作为输入覆盖, 默认值对应 NSY G68 (rockchip/armv8, v25.12.7)。
+
+on:
+  workflow_dispatch:
+    inputs:
+      OLD_KEY:
+        description: '要读取的现有缓存 key'
+        required: true
+        default: 'openwrt-v25.12.7-rockchip-armv8_all_in-cache-openwrt-9b2171e'
+      NEW_KEY:
+        description: '重新保存时使用的新 key'
+        required: true
+        default: 'openwrt-v25.12.7-rockchip-armv8-cache-openwrt-9b2171e'
+      CACHE_PATHS:
+        description: '缓存路径(每行一个), 需与当初保存时一致'
+        required: true
+        default: |
+          workdir/openwrt/staging_dir/host*
+          workdir/openwrt/staging_dir/tool*
+
+permissions:
+  actions: write
+
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 恢复旧缓存
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ inputs.OLD_KEY }}
+          path: ${{ inputs.CACHE_PATHS }}
+
+      - name: 校验恢复结果
+        run: |
+          # 归档里必须有完整的工具链(编译印章), 否则没有值得迁移的东西
+          if ! ls workdir/openwrt/staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
+            echo "::error::旧缓存 '${{ inputs.OLD_KEY }}' 未找到或不完整(缺 .toolchain_compile 印章), 无可迁移——可能已过期。"
+            echo "::error::若缓存确实存在, 请核对 CACHE_PATHS 是否与当初保存的路径一致后重试。"
+            exit 1
+          fi
+          echo "恢复出的工具链目录:"
+          du -sh workdir/openwrt/staging_dir/host* workdir/openwrt/staging_dir/tool* 2>/dev/null
+
+      - name: 用新 key 重新保存
+        uses: actions/cache/save@v4
+        continue-on-error: true   # 新 key 已存在时会报 "already exists", 属正常(缓存已在)
+        with:
+          key: ${{ inputs.NEW_KEY }}
+          path: ${{ inputs.CACHE_PATHS }}
+
+      - name: 确认新缓存存在
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_KEY: ${{ inputs.NEW_KEY }}
+        run: |
+          count=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
+            | jq -r --arg k "$NEW_KEY" '[.actions_caches[].key | select(. == $k)] | length')
+          if [ "$count" -ge 1 ]; then
+            echo "✅ 新缓存 '$NEW_KEY' 已就位(本次保存成功, 或之前已存在)"
+          else
+            echo "::error::新缓存 '$NEW_KEY' 不存在——保存可能失败了, 请查看上一步输出"
+            exit 1
+          fi

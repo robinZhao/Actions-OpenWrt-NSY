@@ -272,10 +272,9 @@ jobs:
         # key = <mixkey>-cache-openwrt-<tools/toolchain 目录的 git hash>:
         # 源码没变 → 精确命中, 它会 sed 掉顶层 Makefile 里 tools/toolchain 的依赖,
         # 固件 make 完全不会进入 tools/toolchain; 源码变了 → 自动换新 key 重编
-        # 临时: mixkey 带上 CONFIG_SUFFIX(_all_in), 与 12-26 已存缓存的 key 逐字一致,
-        # 让下次运行直接命中那份旧缓存; 命中后 save 步骤会把它重新存到无后缀的
-        # "合理" key(TOOLS_CACHE_KEY)下, 迁移完成后去掉这里的后缀即回归常态
-        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}${{ env.CONFIG_SUFFIX }}
+        # (12-26 存在 _all_in key 下的旧缓存由 Migrate-toolchain-cache 工作流负责迁移:
+        #  它把旧缓存用这里同款无后缀 key 重存一份; 迁移后这里保持无后缀即可常态命中)
+        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
         prefix: ${{ env.OPENWRT_PATH }}
 
     - name: 应用dsa
