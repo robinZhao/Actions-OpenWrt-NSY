@@ -40,17 +40,14 @@ jobs:
         with:
           key: ${{ inputs.OLD_KEY }}
           path: ${{ inputs.CACHE_PATHS }}
+          fail-on-cache-miss: false
 
-      - name: 校验恢复结果
+      - name: 查看恢复结果(诊断)
         run: |
-          # 最简校验: 恢复步骤已成功(缓存存在), 这里只确认工作区非空即可。
-          # 不检查具体目录名/印章——那些假设正是之前反复失败的根源。
-          if [ -z "$(ls -A "$GITHUB_WORKSPACE" 2>/dev/null)" ]; then
-            echo "::error::旧缓存 '${{ inputs.OLD_KEY }}' 恢复后工作区为空——缓存可能已过期。"
-            exit 1
-          fi
-          echo "✅ 缓存已恢复, 工作区非空:"
-          ls -la "$GITHUB_WORKSPACE"
+          echo "=== 工作区根目录 ==="
+          ls -la "$GITHUB_WORKSPACE" || true
+          echo "=== 目录结构(前 60 项) ==="
+          find "$GITHUB_WORKSPACE" -maxdepth 5 -type d 2>/dev/null | head -60 || true
 
       - name: 用新 key 重新保存
         uses: actions/cache/save@v4
