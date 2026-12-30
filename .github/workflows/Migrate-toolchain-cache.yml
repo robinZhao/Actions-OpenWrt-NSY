@@ -22,11 +22,11 @@ on:
         required: true
         default: 'openwrt-v25.12.7-rockchip-armv8-cache-openwrt-9b2171e'
       CACHE_PATHS:
-        description: '缓存路径(每行一个), 需与当初保存时一致'
+        description: '缓存路径(每行一个, 支持 ** 通配, 对绝对/相对路径都成立)'
         required: true
         default: |
-          workdir/openwrt/staging_dir/host*
-          workdir/openwrt/staging_dir/tool*
+          **/workdir/openwrt/staging_dir/host*
+          **/workdir/openwrt/staging_dir/tool*
 
 permissions:
   actions: write
@@ -43,14 +43,22 @@ jobs:
 
       - name: 校验恢复结果
         run: |
-          # 归档里必须有完整的工具链(编译印章), 否则没有值得迁移的东西
-          if ! ls workdir/openwrt/staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
+          # 归档里必须有完整的工具链(编译印章), 否则没有值得迁移的东西。
+          # 用 find 稳健定位, 不依赖具体路径前缀(归档条目可能是绝对或相对路径)。
+          STAMP=$(find "$GITHUB_WORKSPACE" -path '*/staging_dir/toolchain-*/stamp/.toolchain_compile' 2>/dev/null | head -1)
+          if [ -z "$STAMP" ]; then
             echo "::error::旧缓存 '${{ inputs.OLD_KEY }}' 未找到或不完整(缺 .toolchain_compile 印章), 无可迁移——可能已过期。"
             echo "::error::若缓存确实存在, 请核对 CACHE_PATHS 是否与当初保存的路径一致后重试。"
+            echo "=== 工作区内容(诊断用) ==="
+            ls -la "$GITHUB_WORKSPACE" || true
+            find "$GITHUB_WORKSPACE" -maxdepth 4 -type d 2>/dev/null | head -30 || true
             exit 1
           fi
+          echo "✅ 找到工具链编译印章: $STAMP"
+          STAGING_DIR=$(dirname "$(dirname "$(dirname "$STAMP")")")
+          echo "staging_dir 实际位置: $STAGING_DIR"
           echo "恢复出的工具链目录:"
-          du -sh workdir/openwrt/staging_dir/host* workdir/openwrt/staging_dir/tool* 2>/dev/null
+          du -sh "$STAGING_DIR"/host* "$STAGING_DIR"/tool* 2>/dev/null || true
 
       - name: 用新 key 重新保存
         uses: actions/cache/save@v4
