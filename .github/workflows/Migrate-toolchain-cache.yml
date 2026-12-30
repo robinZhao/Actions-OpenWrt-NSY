@@ -7,8 +7,8 @@ name: Migrate-toolchain-cache
 # Openwrt-build.yml 恢复时用的是不带后缀的 key, 两者对不上, 旧缓存永远读不到。
 # 本工作流把旧缓存读出来, 用新 key 原样重存一份, 让下次构建直接命中、不必重编工具链。
 #
-# 只做 "恢复 + 重新保存", 不检出源码、不编译, 免费 runner 上约 1-2 分钟。
-# 新旧 key 与缓存路径都可作为输入覆盖, 默认值对应 NSY G68 (rockchip/armv8, v25.12.7)。
+# 关键点: 恢复和保存必须用同一个明确的绝对路径(与当初保存时的 OPENWRT_PATH 一致),
+# 不能用 ** 通配——通配在保存时匹配不到归档里的绝对路径条目, 会存出空缓存。
 
 on:
   workflow_dispatch:
@@ -21,15 +21,13 @@ on:
         description: '重新保存时使用的新 key'
         required: true
         default: 'openwrt-v25.12.7-rockchip-armv8-cache-openwrt-9b2171e'
-      CACHE_PATHS:
-        description: '缓存路径(每行一个, 支持 ** 通配, 对绝对/相对路径都成立)'
-        required: true
-        default: |
-          **/workdir/openwrt/staging_dir/host*
-          **/workdir/openwrt/staging_dir/tool*
 
 permissions:
   actions: write
+
+env:
+  # 与 Openwrt-build.yml 里 OPENWRT_PATH 一致的绝对路径(ubuntu-latest runner)
+  OPENWRT_PATH: /home/runner/work/Actions-OpenWrt-NSY/Actions-OpenWrt-NSY/workdir/openwrt
 
 jobs:
   migrate:
@@ -39,34 +37,52 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           key: ${{ inputs.OLD_KEY }}
-          path: ${{ inputs.CACHE_PATHS }}
+          path: |
+            ${{ env.OPENWRT_PATH }}/staging_dir/host*
+            ${{ env.OPENWRT_PATH }}/staging_dir/tool*
           fail-on-cache-miss: false
 
       - name: 查看恢复结果(诊断)
         run: |
-          echo "=== 工作区根目录 ==="
-          ls -la "$GITHUB_WORKSPACE" || true
-          echo "=== 目录结构(前 60 项) ==="
-          find "$GITHUB_WORKSPACE" -maxdepth 5 -type d 2>/dev/null | head -60 || true
+          {
+            echo "### 恢复旧缓存后的工作区"
+            echo "- OPENWRT_PATH: \`${{ env.OPENWRT_PATH }}\`"
+            echo '```'
+            ls -la "${{ env.OPENWRT_PATH }}" 2>/dev/null || echo "(OPENWRT_PATH 不存在)"
+            echo '```'
+            echo '```'
+            ls -la "${{ env.OPENWRT_PATH }}/staging_dir" 2>/dev/null | head -40 || echo "(staging_dir 不存在)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=恢复结果::staging_dir 内容见 step summary"
 
       - name: 用新 key 重新保存
         uses: actions/cache/save@v4
-        continue-on-error: true   # 新 key 已存在时会报 "already exists", 属正常(缓存已在)
         with:
           key: ${{ inputs.NEW_KEY }}
-          path: ${{ inputs.CACHE_PATHS }}
+          path: |
+            ${{ env.OPENWRT_PATH }}/staging_dir/host*
+            ${{ env.OPENWRT_PATH }}/staging_dir/tool*
 
       - name: 确认新缓存存在
         env:
           GH_TOKEN: ${{ github.token }}
           NEW_KEY: ${{ inputs.NEW_KEY }}
         run: |
-          count=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
-            | jq -r --arg k "$NEW_KEY" '[.actions_caches[].key | select(. == $k)] | length')
-          if [ "$count" -ge 1 ]; then
-            echo "✅ 新缓存 '$NEW_KEY' 已就位(本次保存成功, 或之前已存在)"
+          RESP=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/caches?per_page=100")
+          count=$(echo "$RESP" | jq -r --arg k "$NEW_KEY" '[.actions_caches[].key | select(. == $k)] | length' 2>/dev/null || echo "0")
+          allkeys=$(echo "$RESP" | jq -r '.actions_caches[].key' 2>/dev/null | tr '\n' ' ' || echo "?")
+          {
+            echo "### 确认新缓存"
+            echo "- 期望 key: \`$NEW_KEY\`"
+            echo "- 匹配数量: **$count**"
+            echo "- 当前所有缓存 key: \`$allkeys\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=缓存确认::期望 '$NEW_KEY', 匹配 $count 个"
+          if [ "$count" -ge 1 ] 2>/dev/null; then
+            echo "✅ 新缓存 '$NEW_KEY' 已就位"
           else
-            echo "::error::新缓存 '$NEW_KEY' 不存在——保存可能失败了, 请查看上一步输出"
+            echo "::error::新缓存 '$NEW_KEY' 不存在(匹配数=$count)"
             exit 1
           fi
