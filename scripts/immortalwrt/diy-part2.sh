@@ -56,20 +56,10 @@ sed -i '/^UBOOT_TARGETS := \\/a\
   nsy-g68-plus-rk3568 \\\
   bdy-g18-pro-rk3568 \\' package/boot/uboot-rockchip/Makefile
 
-# package/kernel/mt76/Makefile 修改wifi固件信息
-sed -i '/[ \t]*\$([^)]*PKG_BUILD_DIR[^)]*)\/firmware\/mt7615_rom_patch\.bin[ \t]*\\$/a\
-		.\/firmware\/mt7615e_rf.bin \\' package/kernel/mt76/Makefile
-# 验证
-sed -n '/[ \t]*$(PKG_BUILD_DIR)\/firmware\/mt7615_rom_patch.bin[ \t]*\\$/{p;n;p}' package/kernel/mt76/Makefile
-
-sed -i '/[ \t]*$(PKG_BUILD_DIR)\/firmware\/mt7916_wa.bin[ \t]*\\$/c\
-		.\/firmware\/mt7916_wa.bin \\' package/kernel/mt76/Makefile
-sed -i '/[ \t]*$(PKG_BUILD_DIR)\/firmware\/mt7916_wm.bin[ \t]*\\$/c\
-		.\/firmware\/mt7916_wm.bin \\' package/kernel/mt76/Makefile
-sed -i '/[ \t]*$(PKG_BUILD_DIR)\/firmware\/mt7916_rom_patch.bin[ \t]*\\$/c\
-		.\/firmware\/mt7916_rom_patch.bin \\' package/kernel/mt76/Makefile
-sed -i '/[ \t]*\.\/firmware\/mt7916_rom_patch\.bin[ \t]*\\$/a\
-		.\/firmware\/mt7916_eeprom.bin \\' package/kernel/mt76/Makefile
+# mt76: 官方包 mt7916-firmware 漏装 mt7916_eeprom.bin(mt7915e 驱动默认加载它),补上
+# 其余固件(wa/wm/rom_patch)上游源码已自带,无需覆盖;上游原生识别 0x7906,无需补丁
+sed -i '/[ \t]*$(PKG_BUILD_DIR)\/firmware\/mt7916_rom_patch\.bin[ \t]*\\$/a\
+		$(PKG_BUILD_DIR)/firmware/mt7916_eeprom.bin \\' package/kernel/mt76/Makefile
 
 # target/linux/generic/config-6.6，config-6.12 启用 WIFI
 
