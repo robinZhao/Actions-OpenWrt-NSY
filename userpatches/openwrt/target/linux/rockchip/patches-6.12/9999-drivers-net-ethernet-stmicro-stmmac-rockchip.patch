@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/drivers/net/ethernet/stmicro/stmmac/dwmac-rk-tool.c
-@@ -0,0 +1,1609 @@
+@@ -0,0 +1,1614 @@
 +// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 +/*
 + * Copyright (c) 2020 Fuzhou Rockchip Electronics Co., Ltd
@@ -1335,7 +1335,10 @@
 +	if (!ndev || !priv->mii)
 +		return -EINVAL;
 +
-+	phy_addr = priv->dev->phydev->mdio.addr;
++	/* fixed-link GMACs have no phydev; MDIO addr 0 is a harmless fallback
++	 * (mdiobus_read/write to an absent PHY just returns 0xffff / no-ops)
++	 */
++	phy_addr = priv->dev->phydev ? priv->dev->phydev->mdio.addr : 0;
 +	lb_priv->max_delay = dwmac_rk_get_max_delayline(priv);
 +
 +	rtnl_lock();
@@ -1343,13 +1346,15 @@
 +	ndev_up = ndev->flags & IFF_UP;
 +
 +	if (ndev_up) {
-+		if (!netif_running(ndev) || !ndev->phydev) {
++		if (!netif_running(ndev)) {
 +			rtnl_unlock();
 +			return -EINVAL;
 +		}
 +
-+		/* check if the negotiation status */
-+		if (ndev->phydev->state != PHY_NOLINK &&
++		/* check if the negotiation status (skip when no phydev,
++		 * i.e. fixed-link: there is no negotiation state to wait for
++		 */
++		if (ndev->phydev && ndev->phydev->state != PHY_NOLINK &&
 +		    ndev->phydev->state != PHY_RUNNING) {
 +			rtnl_unlock();
 +			pr_warn("Try again later, after negotiation done\n");
