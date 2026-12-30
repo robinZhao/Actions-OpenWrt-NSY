@@ -6,3 +6,8 @@
 *.tmp
 *.swp
 *~
+
+# 本地 Claude 配置(机器相关,不入库)
+local.json
+CLAUDE.md
+docs/
