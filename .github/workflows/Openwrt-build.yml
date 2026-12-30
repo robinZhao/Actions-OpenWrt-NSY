@@ -247,12 +247,10 @@ jobs:
         echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_ENV
         echo "DEVICE_SUBTARGET=$DEVICE_SUBTARGET" >> $GITHUB_OUTPUT
 
-        # 按 cachewrtbuild(utils.js) 完全相同的算法预计算缓存 key: <mixkey>-cache-openwrt[-<git hash>]
-        # cachewrtbuild 只在 job 成功时才保存缓存(post-if: success()), 所以我们用 skip_saving 关掉它的保存,
-        # 由固件编译之后的 actions/cache/save 用这个相同 key 保存(先验证完整性) —— 失败/取消也不丢
-        # 注意: MIXKEY 必须和下面 cachewrtbuild 步骤的 mixkey 输入逐字相同(不带 CONFIG_SUFFIX),
-        # 否则保存/恢复 key 对不上, 缓存永远命中不了; 工具链只取决于源码版本+target, 与软件包选择无关,
-        # 不同 CONFIG(_all_in/_mini_*)可共用同一份工具链缓存
+        # 缓存 key: <mixkey>-cache-openwrt[-<git hash>], mixkey = 源码库-分支-target-子目标
+        # 恢复/保存两步都用这个 key(已实测: 与仓库中迁移后的缓存 key 逐字节一致), 精确命中。
+        # 工具链只取决于源码版本+target, 与软件包选择无关, 不同 CONFIG(_all_in/_mini_*)共用同一份缓存;
+        # git hash 取 tools/toolchain 目录最近提交(--depth=1 克隆下即 HEAD), 源码变了自动换新 key 重编
         TC_HASH=$(git log --pretty=tformat:'%h' -n1 tools toolchain 2>/dev/null | head -1)
         MIXKEY="${SOURCE_REPO}-${REPO_BRANCH}-${DEVICE_TARGET}-${DEVICE_SUBTARGET}"
         echo "TOOLS_CACHE_KEY=${MIXKEY}-cache-openwrt${TC_HASH:+-$TC_HASH}" >> "$GITHUB_ENV"
@@ -262,20 +260,34 @@ jobs:
       run: env
 
     - name: 缓存工具链（恢复）
-      id: cachewrtbuild
       if: env.CACHE_TOOLCHAIN == 'true'
-      uses: HiGarfield/cachewrtbuild@main
+      uses: actions/cache/restore@v4
       with:
-        ccache: false
-        # 保存交给固件编译后的显式 save 步骤(失败/取消也能保住缓存)
-        skip_saving: true
-        # key = <mixkey>-cache-openwrt-<tools/toolchain 目录的 git hash>:
-        # 源码没变 → 精确命中, 它会 sed 掉顶层 Makefile 里 tools/toolchain 的依赖,
-        # 固件 make 完全不会进入 tools/toolchain; 源码变了 → 自动换新 key 重编
-        # (12-26 存在 _all_in key 下的旧缓存由 Migrate-toolchain-cache 工作流负责迁移:
-        #  它把旧缓存用这里同款无后缀 key 重存一份; 迁移后这里保持无后缀即可常态命中)
-        mixkey: ${{ env.SOURCE_REPO }}-${{ env.REPO_BRANCH }}-${{ env.DEVICE_TARGET }}-${{ env.DEVICE_SUBTARGET }}
-        prefix: ${{ env.OPENWRT_PATH }}
+        # 与保存步骤完全相同的 key 和路径(已实测验证: TOOLS_CACHE_KEY 与仓库中缓存逐字节一致)
+        path: |
+          ${{ env.OPENWRT_PATH }}/staging_dir/host*
+          ${{ env.OPENWRT_PATH }}/staging_dir/tool*
+        key: ${{ env.TOOLS_CACHE_KEY }}
+        fail-on-cache-miss: false
+
+    - name: 检查工具链缓存命中（命中则跳过工具链编译）
+      id: toolchain-cache
+      if: env.CACHE_TOOLCHAIN == 'true'
+      run: |
+        # 命中判定: 缓存内容里带 toolchain 完工印章(staging_dir/toolchain-*/stamp/.toolchain_compile),
+        # 该印章在保存路径 staging_dir/tool* 内, 恢复成功即存在
+        if ls "${OPENWRT_PATH}"/staging_dir/toolchain-*/stamp/.toolchain_compile >/dev/null 2>&1; then
+          echo "工具链缓存命中: ${TOOLS_CACHE_KEY}, 跳过 tools/toolchain 编译"
+          # 去掉顶层 Makefile 里 tools/toolchain 的编译依赖(已对 v25.12.7 Makefile 实测:
+          # 第46/47/130行的 $(tool*/stamp-compile) 依赖被移除, make 不再进入 tools/toolchain)
+          cd "${OPENWRT_PATH}"
+          sed -i 's/ $(tool.*\/stamp-compile)//;' Makefile
+          sed -i 's/ $(tool.*\/stamp-install)//;' Makefile
+          echo "hit=1" >> "$GITHUB_OUTPUT"
+        else
+          echo "工具链缓存未命中: 正常编译 tools/toolchain"
+          echo "hit=0" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: 应用dsa
       if: ${{ inputs.CONFIG != '_all_in' && inputs.DSA }}
@@ -372,7 +384,7 @@ jobs:
       id: toolchain-complete
       # 只在缓存未命中时需要检查(命中时已跳过编译且缓存已存在, 无需再存);
       # always(): 固件编译失败/被取消时, 已编好的 tools/toolchain 也能保存下来
-      if: always() && env.CACHE_TOOLCHAIN == 'true' && steps.cachewrtbuild.outputs.hit != '1'
+      if: always() && env.CACHE_TOOLCHAIN == 'true' && steps.toolchain-cache.outputs.hit != '1'
       run: |
         # 只查 toolchain 的完工印章(staging_dir/toolchain-*/stamp/.toolchain_compile):
         # 它依赖 tools 的印章(顶层 Makefile: $(toolchain/stamp-compile): $(tools/stamp-compile)),
@@ -392,8 +404,8 @@ jobs:
       continue-on-error: true
       uses: actions/cache/save@v4
       with:
-        # 与 cachewrtbuild 的缓存内容完全一致(只存 staging 树, 不含 build_dir, 体积减半),
-        # key 用上面按它同款算法算出的 TOOLS_CACHE_KEY, 保证下次运行它能精确命中
+        # 只存 staging 树(host* + tool*, 不含 build_dir, 体积减半),
+        # key = TOOLS_CACHE_KEY, 与恢复步骤完全一致, 下次运行精确命中
         path: |
           ${{ env.OPENWRT_PATH }}/staging_dir/host*
           ${{ env.OPENWRT_PATH }}/staging_dir/tool*
