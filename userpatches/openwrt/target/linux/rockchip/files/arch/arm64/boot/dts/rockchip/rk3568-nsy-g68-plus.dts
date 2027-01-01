@@ -409,6 +409,15 @@
 			reset-deassert-us = <100000>;
 			pinctrl-0 = <&gmac0_reset>;
 			status = "okay";
+
+			switch_intc: interrupt-controller {
+				interrupt-parent = <&gpio3>;
+				interrupts = <RK_PC0 IRQ_TYPE_LEVEL_LOW>;
+				interrupt-controller;
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+			};
+
 			mdio {
 				#address-cells = <1>;
 				#size-cells = <0>;
